@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS `doctors` (
   `user_id` int unsigned NOT NULL,
   `specialization` varchar(100) NOT NULL,
   PRIMARY KEY (`user_id`),
-  KEY `idx_doctors_specialization` (`specialization`),
   CONSTRAINT `fk_doctors_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
@@ -41,7 +40,7 @@ CREATE TABLE IF NOT EXISTS `appointments` (
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  KEY `idx_appointments_doctor` (`doctor_id`,`patient_id`,`status`),
+  KEY `idx_appointments_doctor` (`doctor_id`,`appointment_date`),
   KEY `idx_appointments_patient` (`patient_id`,`appointment_date`),
   CONSTRAINT `fk_appointments_doctor` FOREIGN KEY (`doctor_id`) REFERENCES `doctors` (`user_id`),
   CONSTRAINT `fk_appointments_patient` FOREIGN KEY (`patient_id`) REFERENCES `patients` (`user_id`)

@@ -13,7 +13,6 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS doctors (
   user_id        INT UNSIGNED PRIMARY KEY,
   specialization VARCHAR(100) NOT NULL,
-  KEY idx_doctors_specialization (specialization),
   CONSTRAINT fk_doctors_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 );
 
@@ -35,8 +34,8 @@ CREATE TABLE IF NOT EXISTS appointments (
   status           ENUM('REQUESTED', 'ACCEPTED', 'REJECTED', 'COMPLETED') NOT NULL DEFAULT 'REQUESTED',
   created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  -- Serves both "my appointments" and the "may this doctor see this patient" check
-  KEY idx_appointments_doctor (doctor_id, patient_id, status),
+  -- Both keys return "my appointments" already sorted by date: one for the doctor, one for the patient
+  KEY idx_appointments_doctor (doctor_id, appointment_date),
   KEY idx_appointments_patient (patient_id, appointment_date),
   CONSTRAINT fk_appointments_patient FOREIGN KEY (patient_id) REFERENCES patients (user_id),
   CONSTRAINT fk_appointments_doctor FOREIGN KEY (doctor_id) REFERENCES doctors (user_id)
