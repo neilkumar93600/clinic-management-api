@@ -1,0 +1,51 @@
+# One command for the whole project: docker compose up --build
+# Passwords here are for local use only. Every port is reachable from this computer only.
+name: clinic
+
+services:
+  api:
+    build: .
+    init: true
+    ports: ["127.0.0.1:4000:4000"]
+    environment:
+      NODE_ENV: development
+      PORT: 4000
+      DATABASE_URL: mysql://clinic:clinic@mysql:3306/clinic?allowPublicKeyRetrieval=true
+      JWT_SECRET: local-development-secret-do-not-use-in-production
+      SMTP_URL: smtp://mailpit:1025
+      MAIL_FROM: Clinic <no-reply@clinic.example>
+    volumes:
+      - reports:/app/storage/reports
+    depends_on:
+      mysql: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mysql:
+    image: mysql:8.4
+    ports: ["127.0.0.1:3307:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: clinic
+      MYSQL_USER: clinic
+      MYSQL_PASSWORD: clinic
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      # 127.0.0.1 forces TCP, which only works once first-time setup has finished
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  # Catches every email the API sends. Read them on http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
+
+volumes:
+  mysql:
+  reports:
