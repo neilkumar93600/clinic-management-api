@@ -17,20 +17,25 @@ const SELECT_REPORT = `
 export async function upload(patientId, title, file) {
   // Random name on disk: no overwrites, and only a checked extension comes from the client.
   const storedName = randomUUID() + path.extname(file.originalname).toLowerCase();
-  await writeFile(pathOf(storedName), file.buffer, { flag: 'wx' });
+  let insertId;
 
   try {
-    const [{ insertId }] = await pool.query(
+    await writeFile(pathOf(storedName), file.buffer, { flag: 'wx' });
+    [{ insertId }] = await pool.query(
       `INSERT INTO medical_reports (patient_id, title, original_name, stored_name, mime_type, size_bytes)
        VALUES (?, ?, ?, ?, ?, ?)`,
       [patientId, title, file.originalname.slice(-255), storedName, file.mimetype, file.size],
     );
-    const [[report]] = await pool.query(`${SELECT_REPORT} WHERE id = ?`, [insertId]);
-    return report;
   } catch (err) {
-    await rm(pathOf(storedName), { force: true });
+    // `fatal` is a connection failure, so it is unknown whether the row was saved. Keep the file then:
+    // an unused file only takes space, but a listed report without its file is lost medical data.
+    if (!err.fatal) await rm(pathOf(storedName), { force: true });
     throw err;
   }
+
+  // Outside the try: the row exists now, so an error here must not remove the file.
+  const [[report]] = await pool.query(`${SELECT_REPORT} WHERE id = ?`, [insertId]);
+  return report;
 }
 
 export async function list(patientId, { page, limit }) {

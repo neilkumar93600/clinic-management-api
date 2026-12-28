@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { api, createAppointment, createUser, env, pool } from './helpers.js';
+import { api, createAppointment, createUser, env, origin, pool } from './helpers.js';
 
 const FIVE_MB = 5 * 1024 * 1024;
 
@@ -14,6 +14,7 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3
 
 const patient = await createUser('PATIENT');
 const otherPatient = await createUser('PATIENT');
+const uploader = await createUser('PATIENT'); // separate, because each user may upload only 30 times
 const acceptedDoctor = await createUser('DOCTOR');
 const requestedDoctor = await createUser('DOCTOR');
 await createAppointment(patient, acceptedDoctor, 'ACCEPTED');
@@ -38,7 +39,7 @@ const acceptedFiles = [
 ];
 for (const file of acceptedFiles) {
   test(`a patient can upload ${file.name}`, async () => {
-    const { status, body } = await upload(patient, file);
+    const { status, body } = await upload(uploader, file);
 
     assert.equal(status, 201);
     assert.equal(body.data.title, 'Blood test');
@@ -47,15 +48,15 @@ for (const file of acceptedFiles) {
 }
 
 test('a title is required', async () => {
-  assert.equal((await upload(patient, { title: null })).status, 400);
-  assert.equal((await upload(patient, { title: '   ' })).status, 400);
+  assert.equal((await upload(uploader, { title: null })).status, 400);
+  assert.equal((await upload(uploader, { title: '   ' })).status, 400);
 });
 
 test('a file is required', async () => {
   const form = new FormData();
   form.append('title', 'Blood test');
 
-  assert.equal((await api('POST', '/reports', { token: patient.token, body: form })).status, 400);
+  assert.equal((await api('POST', '/reports', { token: uploader.token, body: form })).status, 400);
 });
 
 test('two files in one request are refused', async () => {
@@ -64,7 +65,7 @@ test('two files in one request are refused', async () => {
   form.append('file', new Blob([PDF], { type: 'application/pdf' }), 'one.pdf');
   form.append('file', new Blob([PDF], { type: 'application/pdf' }), 'two.pdf');
 
-  assert.equal((await api('POST', '/reports', { token: patient.token, body: form })).status, 400);
+  assert.equal((await api('POST', '/reports', { token: uploader.token, body: form })).status, 400);
 });
 
 const refusedFiles = {
@@ -76,13 +77,13 @@ const refusedFiles = {
 };
 for (const [reason, file] of Object.entries(refusedFiles)) {
   test(`${reason} is refused with 415`, async () => {
-    assert.equal((await upload(patient, file)).status, 415);
+    assert.equal((await upload(uploader, file)).status, 415);
   });
 }
 
 test('a file of exactly 5 MB is accepted', async () => {
   const content = Buffer.concat([PDF, Buffer.alloc(FIVE_MB - PDF.length)]);
-  const { status, body } = await upload(patient, { content });
+  const { status, body } = await upload(uploader, { content });
 
   assert.equal(status, 201);
   assert.equal(body.data.sizeBytes, FIVE_MB);
@@ -91,7 +92,7 @@ test('a file of exactly 5 MB is accepted', async () => {
 test('a file one byte over 5 MB is refused with 413', async () => {
   const content = Buffer.concat([PDF, Buffer.alloc(FIVE_MB - PDF.length + 1)]);
 
-  assert.equal((await upload(patient, { content })).status, 413);
+  assert.equal((await upload(uploader, { content })).status, 413);
 });
 
 test('a doctor cannot upload a report', async () => {
@@ -114,10 +115,78 @@ test('a rejected upload leaves no file and no row', async () => {
 test('a file name with ../ cannot escape the storage folder', async () => {
   const filesBefore = await readdir(env.STORAGE_DIR);
 
-  assert.equal((await upload(patient, { name: '../../evil.pdf' })).status, 201);
+  assert.equal((await upload(uploader, { name: '../../evil.pdf' })).status, 201);
 
   assert.equal((await readdir(env.STORAGE_DIR)).length, filesBefore.length + 1);
   assert.equal(existsSync(path.join(env.STORAGE_DIR, '../../evil.pdf')), false);
+});
+
+const filePart = (name) =>
+  `--X\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/pdf\r\n\r\n${PDF}`;
+const brokenBodies = {
+  'without a boundary': { type: 'multipart/form-data', body: `${filePart('report.pdf')}\r\n--X--\r\n` },
+  'that is cut off': { body: filePart('report.pdf') },
+  'with a bad part header': { body: '--X\r\nnot a header\r\n\r\ntext\r\n--X--\r\n' },
+  'with a null byte in the file name': { body: `${filePart('report\0.pdf')}\r\n--X--\r\n` },
+};
+for (const [reason, { type = 'multipart/form-data; boundary=X', body }] of Object.entries(brokenBodies)) {
+  test(`a multipart body ${reason} is refused with 400`, async () => {
+    const response = await fetch(`${origin}/api/v1/reports`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${uploader.token}`, 'Content-Type': type },
+      body,
+    });
+
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error.message, /not valid multipart/);
+  });
+}
+
+/** Makes queries containing `text` fail. A lost connection (`fatal`) hides the answer, but MySQL still ran the query. */
+function failQuery(t, text, { fatal }) {
+  const { query } = pool;
+  t.mock.method(console, 'error', () => {}); // the 500 is expected, so keep it out of the test output
+  t.mock.method(pool, 'query', async (sql, values) => {
+    const fails = sql.includes(text);
+    const result = fails && !fatal ? null : await query.call(pool, sql, values);
+    if (fails) throw Object.assign(new Error('Query failed'), { fatal });
+    return result;
+  });
+}
+
+const lostConnections = {
+  'during the INSERT': 'INSERT INTO medical_reports',
+  'after the INSERT': 'FROM medical_reports WHERE id',
+};
+for (const [moment, text] of Object.entries(lostConnections)) {
+  test(`a saved report can be downloaded when the connection drops ${moment}`, async (t) => {
+    const newPatient = await createUser('PATIENT');
+    failQuery(t, text, { fatal: true });
+    assert.equal((await upload(newPatient)).status, 500);
+    t.mock.restoreAll();
+
+    const { body } = await api('GET', '/reports', { token: newPatient.token });
+    assert.equal(body.data.length, 1);
+    const download = await api('GET', `/reports/${body.data[0].id}/download`, { token: newPatient.token });
+    assert.equal(download.status, 200);
+  });
+}
+
+test('an INSERT refused by MySQL leaves no file', async (t) => {
+  const filesBefore = await readdir(env.STORAGE_DIR);
+  failQuery(t, 'INSERT INTO medical_reports', { fatal: false });
+
+  assert.equal((await upload(uploader)).status, 500);
+  assert.deepEqual(await readdir(env.STORAGE_DIR), filesBefore);
+});
+
+test('a patient can send 30 uploads in 15 minutes, then gets 429', async () => {
+  const newPatient = await createUser('PATIENT');
+  // No body: the first 30 get 400 for the missing file, so a 429 shows the limit is checked before the upload is read.
+  for (let i = 0; i < 30; i++) assert.equal((await api('POST', '/reports', { token: newPatient.token })).status, 400);
+
+  assert.equal((await api('POST', '/reports', { token: newPatient.token })).status, 429);
+  assert.equal((await upload(otherPatient)).status, 201); // counted per user
 });
 
 // ---------- List ----------
