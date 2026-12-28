@@ -3,7 +3,8 @@ ENV NODE_ENV=production
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+# No dependency needs an install script, and one of them (@scarf/scarf) only sends usage data
+RUN npm ci --omit=dev --ignore-scripts
 
 COPY src ./src
 COPY database ./database
