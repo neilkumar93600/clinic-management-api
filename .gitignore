@@ -1,0 +1,9 @@
+node_modules/
+.env
+
+# Uploaded medical reports are private: keep the folder, never the files
+storage/reports/*
+!storage/reports/.gitkeep
+
+# Hiring test document, not part of the project
+Selection Test*.md
