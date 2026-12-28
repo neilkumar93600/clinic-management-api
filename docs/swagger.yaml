@@ -1,0 +1,1177 @@
+openapi: 3.0.3
+info:
+  title: Clinic Management API
+  version: 1.0.0
+  description: |
+    Patients keep a health profile, request appointments and upload medical reports.
+    Doctors answer appointment requests, write notes, and can see a patient's data only after
+    they have accepted an appointment with that patient.
+
+    ### Try it in this page
+
+    `npm run seed` creates two accounts. Both use the password `Password123!`.
+
+    | Role | Email | Id on a new database |
+    | --- | --- | --- |
+    | Doctor | `doctor@clinic.example` | 1 |
+    | Patient | `patient@clinic.example` | 2 |
+
+    1. Run **POST /auth/login** with one of the examples and copy `data.token`.
+    2. Click **Authorize** and paste the token (without the word `Bearer`).
+    3. As the patient, run **POST /appointments** and note the `id` in the response.
+    4. Log in as the doctor, authorize again, then accept the appointment, add a note and mark it completed.
+
+    ### Rules for every endpoint
+
+    - **Success:** the result is in `data`. Paged lists also return `page` and `limit`.
+    - **Errors:** always `{ "error": { "message", "details"? } }`, except for **GET /health**. `details` lists
+      the wrong fields and is only sent when validation fails.
+    - **Order of checks:** token (401), role (403), rate limit (429), input (400), then the record itself
+      (404 or 409).
+    - **Dates:** all times are UTC. A date of birth is a plain `YYYY-MM-DD` date.
+    - **Unknown fields** in a request are ignored.
+    - **Any endpoint** can also return 413 for a JSON body over 100 KB, and 500 with the message
+      `Internal server error` if something unexpected fails.
+
+servers:
+  - url: /api/v1
+    description: This server
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+    description: Create an account and log in. No token needed.
+  - name: Doctors
+    description: Find a doctor.
+  - name: Patients
+    description: The patient's health profile.
+  - name: Appointments
+    description: |
+      `REQUESTED` → `ACCEPTED` → `COMPLETED`, or `REQUESTED` → `REJECTED`.
+      Only the assigned doctor can change the status.
+  - name: Medical reports
+    description: PDF, JPG/JPEG or PNG files, 5 MB at most.
+  - name: Doctor notes
+    description: Permanent notes on an appointment. There is no way to edit or delete one.
+  - name: System
+    description: Monitoring.
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Create a patient or doctor account
+      description: |
+        The fields depend on `role`: a doctor must also send `specialization`.
+        This does not log the user in, so call **POST /auth/login** next.
+
+        Register and login share a limit of 20 calls per IP address every 15 minutes (the default).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+            examples:
+              patient:
+                summary: Patient
+                value:
+                  role: PATIENT
+                  name: Meera Nair
+                  email: meera.nair@clinic.example
+                  password: Password123!
+              doctor:
+                summary: Doctor
+                value:
+                  role: DOCTOR
+                  name: Dr. Arjun Mehta
+                  email: arjun.mehta@clinic.example
+                  password: Password123!
+                  specialization: Dermatology
+      responses:
+        '201':
+          description: Account created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/RegisteredUser' }
+              examples:
+                patient:
+                  summary: Patient
+                  value:
+                    data: { id: 3, name: Meera Nair, email: meera.nair@clinic.example, role: PATIENT }
+                doctor:
+                  summary: Doctor
+                  value:
+                    data:
+                      id: 4
+                      name: Dr. Arjun Mehta
+                      email: arjun.mehta@clinic.example
+                      role: DOCTOR
+                      specialization: Dermatology
+        '400':
+          description: A field is missing or invalid, or the JSON cannot be read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                invalidFields:
+                  summary: Invalid fields
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - { field: email, message: Invalid email address }
+                        - { field: password, message: 'Too small: expected string to have >=8 characters' }
+                doctorWithoutSpecialization:
+                  summary: Doctor without a specialization
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - { field: specialization, message: 'Invalid input: expected string, received undefined' }
+        '409':
+          description: The email is already registered. Upper and lower case count as the same email.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Email is already registered } }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Log in and get a token
+      description: |
+        Send the token with every other request as `Authorization: Bearer <token>`.
+        It is valid for 1 day by default.
+
+        Register and login share a limit of 20 calls per IP address every 15 minutes (the default).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+            examples:
+              patient:
+                summary: Demo patient
+                value: { email: patient@clinic.example, password: Password123! }
+              doctor:
+                summary: Demo doctor
+                value: { email: doctor@clinic.example, password: Password123! }
+      responses:
+        '200':
+          description: Logged in.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/LoginResult' }
+        '400':
+          description: The email or password is missing or malformed, or the JSON cannot be read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                error:
+                  message: Validation failed
+                  details:
+                    - { field: email, message: Invalid email address }
+        '401':
+          description: Wrong email or password. The answer is the same for both, so emails cannot be guessed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Invalid email or password } }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /doctors:
+    get:
+      tags: [Doctors]
+      operationId: searchDoctors
+      summary: Search doctors by specialization
+      description: |
+        **Who:** any logged-in user.
+
+        Finds every doctor whose specialization contains the text, in upper or lower case, sorted by name.
+        Leave `specialization` out to list all doctors.
+      parameters:
+        - name: specialization
+          in: query
+          description: All or part of a specialization. `cardio` finds `Cardiology`.
+          schema: { type: string, maxLength: 100 }
+          example: cardio
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of doctors. The list is empty if nobody matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, page, limit]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Doctor' }
+                  page: { $ref: '#/components/schemas/PageNumber' }
+                  limit: { $ref: '#/components/schemas/PageSize' }
+        '400': { $ref: '#/components/responses/InvalidQuery' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /patients/me:
+    get:
+      tags: [Patients]
+      operationId: getMyProfile
+      summary: View my health profile
+      description: |
+        **Who:** patients only.
+
+        Date of birth, blood group and allergies are `null` until the patient fills them in.
+      responses:
+        '200': { $ref: '#/components/responses/PatientProfile' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/PatientsOnly' }
+    patch:
+      tags: [Patients]
+      operationId: updateMyProfile
+      summary: Update my health profile
+      description: |
+        **Who:** patients only.
+
+        Send at least one field. Fields you leave out keep their value, and `null` clears a field.
+        Name and email cannot be changed here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PatientProfileUpdate' }
+            examples:
+              allFields:
+                summary: Fill in everything
+                value: { dateOfBirth: '1990-05-21', bloodGroup: B+, allergies: Penicillin }
+              oneField:
+                summary: Change one field
+                value: { allergies: 'Penicillin, peanuts' }
+              clearField:
+                summary: Clear a field
+                value: { allergies: null }
+      responses:
+        '200': { $ref: '#/components/responses/PatientProfile' }
+        '400':
+          description: No known field was sent, a value is invalid, or the JSON cannot be read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                invalidValue:
+                  summary: Date of birth in the future
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - { field: dateOfBirth, message: Must be between 1900 and today }
+                empty:
+                  summary: Nothing to update
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - { field: body, message: 'Send at least one of dateOfBirth, bloodGroup, allergies' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/PatientsOnly' }
+
+  /patients/{id}:
+    get:
+      tags: [Patients]
+      operationId: getPatientProfile
+      summary: View a patient's health profile
+      description: |
+        **Who:** doctors with an `ACCEPTED` or `COMPLETED` appointment with this patient.
+        Patients use **GET /patients/me**.
+      parameters:
+        - $ref: '#/components/parameters/PatientId'
+      responses:
+        '200': { $ref: '#/components/responses/PatientProfile' }
+        '400': { $ref: '#/components/responses/InvalidId' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NoAccessToPatient' }
+
+  /appointments:
+    post:
+      tags: [Appointments]
+      operationId: requestAppointment
+      summary: Request an appointment
+      description: |
+        **Who:** patients only.
+
+        The appointment starts as `REQUESTED` and the doctor gets an email.
+        If the email cannot be sent, the appointment is still created.
+
+        This endpoint and **POST /reports** share a limit of 30 calls per user every 15 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppointmentRequest' }
+            examples:
+              dateAndTime:
+                summary: Date and time
+                value: { doctorId: 1, date: '2099-06-15T10:30:00Z', reason: Chest pain when climbing stairs }
+              dateOnly:
+                summary: Date only (00:00 UTC)
+                value: { doctorId: 1, date: '2099-06-15', reason: Chest pain when climbing stairs }
+      responses:
+        '201':
+          description: Appointment requested.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Appointment' }
+        '400':
+          description: A field is missing or invalid, the date is not in the future, or the JSON cannot be read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                pastDate:
+                  summary: Date in the past
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - { field: date, message: Must be in the future }
+                noTimeZone:
+                  summary: Time without a time zone
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - field: date
+                          message: 'Use a date (2099-01-15) or a date and time with a time zone (2099-01-15T10:30:00Z)'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/PatientsOnly' }
+        '404':
+          description: No doctor has this `doctorId`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Doctor not found } }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+    get:
+      tags: [Appointments]
+      operationId: listAppointments
+      summary: List my appointments
+      description: |
+        **Who:** any logged-in user. Patients get the appointments they requested, doctors get the ones
+        assigned to them.
+
+        Sorted by appointment date, latest first.
+      parameters:
+        - name: status
+          in: query
+          description: Only return appointments with this status.
+          schema: { $ref: '#/components/schemas/AppointmentStatus' }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of appointments.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, page, limit]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Appointment' }
+                  page: { $ref: '#/components/schemas/PageNumber' }
+                  limit: { $ref: '#/components/schemas/PageSize' }
+        '400': { $ref: '#/components/responses/InvalidQuery' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /appointments/{id}/status:
+    patch:
+      tags: [Appointments]
+      operationId: updateAppointmentStatus
+      summary: Accept, reject or complete an appointment
+      description: |
+        **Who:** the assigned doctor only. Patients cannot change a status.
+
+        | New status | Allowed when it is now | Also needed | Email to the patient |
+        | --- | --- | --- | --- |
+        | `ACCEPTED` | `REQUESTED` | | Yes |
+        | `REJECTED` | `REQUESTED` | | Yes |
+        | `COMPLETED` | `ACCEPTED` | At least one doctor note | No |
+
+        `REJECTED` and `COMPLETED` are final. If the email cannot be sent, the new status is kept.
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppointmentStatusUpdate' }
+            examples:
+              accept:
+                summary: Accept a request
+                value: { status: ACCEPTED }
+              reject:
+                summary: Reject a request
+                value: { status: REJECTED }
+              complete:
+                summary: Complete (add a note first)
+                value: { status: COMPLETED }
+      responses:
+        '200':
+          description: Status changed. Returns the updated appointment.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Appointment' }
+              examples:
+                accept:
+                  summary: Accepted
+                  value:
+                    data:
+                      id: 1
+                      date: '2099-06-15T10:30:00.000Z'
+                      reason: Chest pain when climbing stairs
+                      status: ACCEPTED
+                      patient: { id: 2, name: Ravi Kumar }
+                      doctor: { id: 1, name: Dr. Asha Rao, specialization: Cardiology }
+                      createdAt: '2099-06-01T08:00:00.000Z'
+                reject:
+                  summary: Rejected
+                  value:
+                    data:
+                      id: 1
+                      date: '2099-06-15T10:30:00.000Z'
+                      reason: Chest pain when climbing stairs
+                      status: REJECTED
+                      patient: { id: 2, name: Ravi Kumar }
+                      doctor: { id: 1, name: Dr. Asha Rao, specialization: Cardiology }
+                      createdAt: '2099-06-01T08:00:00.000Z'
+                complete:
+                  summary: Completed
+                  value:
+                    data:
+                      id: 1
+                      date: '2099-06-15T10:30:00.000Z'
+                      reason: Chest pain when climbing stairs
+                      status: COMPLETED
+                      patient: { id: 2, name: Ravi Kumar }
+                      doctor: { id: 1, name: Dr. Asha Rao, specialization: Cardiology }
+                      createdAt: '2099-06-01T08:00:00.000Z'
+        '400':
+          description: The id or the status is invalid, or the JSON cannot be read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                invalidStatus:
+                  summary: Status that cannot be set
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - field: status
+                          message: 'Invalid option: expected one of "ACCEPTED"|"REJECTED"|"COMPLETED"'
+                invalidId: { $ref: '#/components/examples/InvalidId' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/DoctorsOnly' }
+        '404':
+          description: The appointment does not exist or belongs to another doctor.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Appointment not found } }
+        '409':
+          description: The current status does not allow this change, or there is no doctor note yet.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                noteMissing:
+                  summary: Completing without a note
+                  value: { error: { message: Add a doctor note before completing the appointment } }
+                wrongStatus:
+                  summary: Change not allowed
+                  value: { error: { message: Cannot change the status from REJECTED to ACCEPTED } }
+
+  /appointments/{id}/notes:
+    post:
+      tags: [Doctor notes]
+      operationId: addNote
+      summary: Add a note to an appointment
+      description: |
+        **Who:** the assigned doctor only.
+
+        The appointment must be `ACCEPTED` or `COMPLETED`. An appointment can have several notes, and it needs
+        at least one before it can be marked `COMPLETED`. A note cannot be edited or deleted.
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NoteRequest' }
+      responses:
+        '201':
+          description: Note added.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Note' }
+        '400':
+          description: The id is invalid, the note is empty or too long, or the JSON cannot be read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                emptyNote:
+                  summary: Empty note
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - { field: note, message: 'Too small: expected string to have >=1 characters' }
+                invalidId: { $ref: '#/components/examples/InvalidId' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/DoctorsOnly' }
+        '404':
+          description: The appointment does not exist or belongs to another doctor.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Appointment not found } }
+        '409':
+          description: The appointment is still `REQUESTED`, or it was `REJECTED`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Cannot add a note to a REQUESTED appointment } }
+    get:
+      tags: [Doctor notes]
+      operationId: listNotes
+      summary: Read the notes of an appointment
+      description: |
+        **Who:** the patient of this appointment, and doctors with an `ACCEPTED` or `COMPLETED` appointment
+        with that patient.
+
+        Oldest first, not paged.
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+      responses:
+        '200':
+          description: All notes of the appointment. The list is empty if there are none.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Note' }
+        '400': { $ref: '#/components/responses/InvalidId' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: The appointment does not exist, or you may not read it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Appointment not found } }
+
+  /reports:
+    post:
+      tags: [Medical reports]
+      operationId: uploadReport
+      summary: Upload a report
+      description: |
+        **Who:** patients only.
+
+        One file per request, PDF, JPG/JPEG or PNG, 5 MB (5,242,880 bytes) at most.
+        The file extension, the MIME type and the content must all match.
+
+        This endpoint and **POST /appointments** share a limit of 30 calls per user every 15 minutes.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/ReportUpload' }
+            encoding:
+              file: { contentType: 'application/pdf, image/jpeg, image/png' }
+      responses:
+        '201':
+          description: Report stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Report' }
+        '400':
+          description: |
+            The title or the file is missing, the title is too long, more than one file was sent, or the
+            multipart body is malformed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                noFile:
+                  summary: No file
+                  value: { error: { message: A file is required in the "file" field } }
+                emptyTitle:
+                  summary: Empty title
+                  value:
+                    error:
+                      message: Validation failed
+                      details:
+                        - { field: title, message: Title is required }
+                twoFiles:
+                  summary: More than one file
+                  value:
+                    error:
+                      message: 'Too many files: send one file in the "file" field and a "title"'
+                brokenBody:
+                  summary: Malformed multipart body
+                  value: { error: { message: The upload is incomplete or is not valid multipart/form-data } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/PatientsOnly' }
+        '413':
+          description: The file is larger than 5 MB.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: File is larger than 5 MB } }
+        '415':
+          description: The file is not a PDF, JPG/JPEG or PNG, or its content does not match its type.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                wrongType:
+                  summary: Type not accepted
+                  value: { error: { message: 'Only PDF, JPG/JPEG and PNG files are accepted' } }
+                wrongContent:
+                  summary: Renamed file
+                  value: { error: { message: File content does not match its type } }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+    get:
+      tags: [Medical reports]
+      operationId: listMyReports
+      summary: List my reports
+      description: |
+        **Who:** patients only. Doctors use **GET /patients/{id}/reports**.
+
+        Newest first.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200': { $ref: '#/components/responses/ReportList' }
+        '400': { $ref: '#/components/responses/InvalidQuery' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/PatientsOnly' }
+
+  /reports/{id}/download:
+    get:
+      tags: [Medical reports]
+      operationId: downloadReport
+      summary: Download a report file
+      description: |
+        **Who:** the patient who uploaded it, and doctors with an `ACCEPTED` or `COMPLETED` appointment
+        with that patient.
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      responses:
+        '200':
+          description: The file itself, with the type it was uploaded with.
+          headers:
+            Content-Disposition:
+              description: Tells the browser to save the file under its original name.
+              schema: { type: string }
+              example: attachment; filename=blood-test.pdf
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/InvalidId' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: The report does not exist, you may not read it, or its file is missing from storage.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Report not found } }
+
+  /reports/{id}:
+    delete:
+      tags: [Medical reports]
+      operationId: deleteReport
+      summary: Delete a report and its file
+      description: |
+        **Who:** the patient who uploaded it. This cannot be undone.
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      responses:
+        '204':
+          description: Report and stored file deleted. The response has no body.
+        '400': { $ref: '#/components/responses/InvalidId' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/PatientsOnly' }
+        '404':
+          description: The report does not exist or belongs to another patient.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { message: Report not found } }
+
+  /patients/{id}/reports:
+    get:
+      tags: [Medical reports]
+      operationId: listPatientReports
+      summary: List a patient's reports
+      description: |
+        **Who:** doctors with an `ACCEPTED` or `COMPLETED` appointment with this patient.
+        Patients use **GET /reports**.
+
+        Newest first.
+      parameters:
+        - $ref: '#/components/parameters/PatientId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200': { $ref: '#/components/responses/ReportList' }
+        '400':
+          description: The patient id, `page` or `limit` is invalid.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                invalidId: { $ref: '#/components/examples/InvalidId' }
+                invalidPaging: { $ref: '#/components/examples/InvalidPaging' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NoAccessToPatient' }
+
+  /health:
+    servers:
+      - url: /
+        description: This server, outside /api/v1
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: Check that the API and its database work
+      description: No token needed. The responses are not wrapped in `data` or `error`.
+      security: []
+      responses:
+        '200':
+          description: The API is running and the database answers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok], example: ok }
+        '503':
+          description: The API is running but the database does not answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [unavailable], example: unavailable }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The `data.token` value from **POST /auth/login**.
+
+  parameters:
+    PatientId:
+      name: id
+      in: path
+      required: true
+      description: The patient's user id.
+      schema: { type: integer, minimum: 1 }
+      example: 2
+    AppointmentId:
+      name: id
+      in: path
+      required: true
+      description: The appointment id.
+      schema: { type: integer, minimum: 1 }
+      example: 1
+    ReportId:
+      name: id
+      in: path
+      required: true
+      description: The report id.
+      schema: { type: integer, minimum: 1 }
+      example: 1
+    Page:
+      name: page
+      in: query
+      description: Page number, starting at 1.
+      schema: { type: integer, minimum: 1, maximum: 100000, default: 1 }
+    Limit:
+      name: limit
+      in: query
+      description: Results per page. A page with fewer results is the last one.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  examples:
+    InvalidId:
+      summary: Id is not a number
+      value:
+        error:
+          message: Validation failed
+          details:
+            - { field: id, message: 'Invalid input: expected number, received NaN' }
+    InvalidPaging:
+      summary: Limit too high
+      value:
+        error:
+          message: Validation failed
+          details:
+            - { field: limit, message: 'Too big: expected number to be <=100' }
+
+  responses:
+    PatientProfile:
+      description: The patient's profile.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: '#/components/schemas/PatientProfile' }
+    ReportList:
+      description: One page of reports. The list is empty if there are none.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, page, limit]
+            properties:
+              data:
+                type: array
+                items: { $ref: '#/components/schemas/Report' }
+              page: { $ref: '#/components/schemas/PageNumber' }
+              limit: { $ref: '#/components/schemas/PageSize' }
+    InvalidId:
+      description: The id is not a positive whole number.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            invalidId: { $ref: '#/components/examples/InvalidId' }
+    InvalidQuery:
+      description: A query parameter is invalid.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            invalidPaging: { $ref: '#/components/examples/InvalidPaging' }
+    Unauthorized:
+      description: The token is missing, invalid or expired.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            missing:
+              summary: No token
+              value: { error: { message: Authentication required } }
+            invalid:
+              summary: Invalid or expired token
+              value: { error: { message: Invalid or expired token } }
+    PatientsOnly:
+      description: You are logged in as a doctor.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { message: Only a patient can do this } }
+    DoctorsOnly:
+      description: You are logged in as a patient.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { message: Only a doctor can do this } }
+    NoAccessToPatient:
+      description: |
+        You are logged in as a patient, or you are a doctor without an accepted or completed appointment with
+        this patient. A patient id that does not exist gives the same answer.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            noAppointment:
+              summary: Doctor without an appointment
+              value: { error: { message: You need an accepted or completed appointment with this patient } }
+            notADoctor:
+              summary: Logged in as a patient
+              value: { error: { message: Only a doctor can do this } }
+    TooManyRequests:
+      description: |
+        Too many calls in 15 minutes. Register and login are counted together per IP address. Appointment
+        requests and report uploads are counted together per user.
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again.
+          schema: { type: integer }
+          example: 900
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { message: 'Too many requests, try again later' } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message]
+          properties:
+            message: { type: string, example: Validation failed }
+            details:
+              type: array
+              description: Only sent when validation fails. One entry per problem.
+              items:
+                type: object
+                required: [field, message]
+                properties:
+                  field: { type: string, example: email }
+                  message: { type: string, example: Invalid email address }
+
+    PageNumber: { type: integer, description: The page that was returned., example: 1 }
+    PageSize: { type: integer, description: The page size that was used., example: 20 }
+
+    RegisterRequest:
+      oneOf:
+        - $ref: '#/components/schemas/PatientRegistration'
+        - $ref: '#/components/schemas/DoctorRegistration'
+      discriminator:
+        propertyName: role
+        mapping:
+          PATIENT: '#/components/schemas/PatientRegistration'
+          DOCTOR: '#/components/schemas/DoctorRegistration'
+    PatientRegistration:
+      type: object
+      required: [role, name, email, password]
+      properties:
+        role: { type: string, enum: [PATIENT] }
+        name: { $ref: '#/components/schemas/NewName' }
+        email: { $ref: '#/components/schemas/Email' }
+        password: { $ref: '#/components/schemas/NewPassword' }
+    DoctorRegistration:
+      type: object
+      required: [role, name, email, password, specialization]
+      properties:
+        role: { type: string, enum: [DOCTOR] }
+        name: { $ref: '#/components/schemas/NewName' }
+        email: { $ref: '#/components/schemas/Email' }
+        password: { $ref: '#/components/schemas/NewPassword' }
+        specialization: { type: string, minLength: 2, maxLength: 100, example: Dermatology }
+    NewName:
+      type: string
+      minLength: 2
+      maxLength: 100
+      description: Must not contain line breaks or other control characters.
+      example: Meera Nair
+    Email:
+      type: string
+      format: email
+      maxLength: 254
+      description: Stored in lower case. Must be unique.
+      example: meera.nair@clinic.example
+    NewPassword:
+      type: string
+      format: password
+      minLength: 8
+      maxLength: 72
+      description: At least 8 characters and at most 72 bytes.
+      example: Password123!
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254, example: patient@clinic.example }
+        password: { type: string, format: password, minLength: 1, example: Password123! }
+
+    Role: { type: string, enum: [PATIENT, DOCTOR], example: PATIENT }
+    RegisteredUser:
+      type: object
+      required: [id, name, email, role]
+      properties:
+        id: { type: integer, example: 3 }
+        name: { type: string, example: Meera Nair }
+        email: { type: string, format: email, example: meera.nair@clinic.example }
+        role: { $ref: '#/components/schemas/Role' }
+        specialization: { type: string, description: Doctors only., example: Dermatology }
+    LoginResult:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+          description: 'JWT to send as `Authorization: Bearer <token>`.'
+          example: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIyIiwicm9sZSI6IlBBVElFTlQifQ.signature
+        user:
+          type: object
+          required: [id, name, email, role]
+          properties:
+            id: { type: integer, example: 2 }
+            name: { type: string, example: Ravi Kumar }
+            email: { type: string, format: email, example: patient@clinic.example }
+            role: { $ref: '#/components/schemas/Role' }
+
+    Doctor:
+      type: object
+      required: [id, name, specialization]
+      properties:
+        id: { type: integer, description: Send this as `doctorId` to request an appointment., example: 1 }
+        name: { type: string, example: Dr. Asha Rao }
+        specialization: { type: string, example: Cardiology }
+
+    BloodGroup:
+      type: string
+      nullable: true
+      enum: [A+, A-, B+, B-, AB+, AB-, O+, O-, null]
+      example: B+
+    PatientProfile:
+      type: object
+      required: [id, name, email, dateOfBirth, bloodGroup, allergies]
+      properties:
+        id: { type: integer, example: 2 }
+        name: { type: string, example: Ravi Kumar }
+        email: { type: string, format: email, example: patient@clinic.example }
+        dateOfBirth: { type: string, format: date, nullable: true, example: '1990-05-21' }
+        bloodGroup: { $ref: '#/components/schemas/BloodGroup' }
+        allergies: { type: string, nullable: true, example: Penicillin }
+    PatientProfileUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        dateOfBirth:
+          type: string
+          format: date
+          nullable: true
+          description: From 1900-01-01 to today.
+          example: '1990-05-21'
+        bloodGroup: { $ref: '#/components/schemas/BloodGroup' }
+        allergies: { type: string, nullable: true, maxLength: 1000, example: Penicillin }
+
+    AppointmentStatus:
+      type: string
+      enum: [REQUESTED, ACCEPTED, REJECTED, COMPLETED]
+    AppointmentRequest:
+      type: object
+      required: [doctorId, date, reason]
+      properties:
+        doctorId:
+          type: integer
+          minimum: 1
+          description: A doctor's `id` from **GET /doctors**.
+          example: 1
+        date:
+          anyOf:
+            - { type: string, format: date-time }
+            - { type: string, format: date }
+          description: |
+            In the future and before the year 2100, in one of two forms:
+
+            - ISO 8601 with a time zone. `2099-06-15T16:00:00+05:30` comes back as `2099-06-15T10:30:00.000Z`,
+              because dates are saved and returned in UTC. Milliseconds are dropped.
+            - `YYYY-MM-DD`, which means 00:00 UTC on that day.
+          example: '2099-06-15T10:30:00Z'
+        reason: { type: string, minLength: 3, maxLength: 500, example: Chest pain when climbing stairs }
+    AppointmentStatusUpdate:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ACCEPTED, REJECTED, COMPLETED] }
+    Appointment:
+      type: object
+      required: [id, date, reason, status, patient, doctor, createdAt]
+      properties:
+        id: { type: integer, example: 1 }
+        date: { type: string, format: date-time, description: UTC., example: '2099-06-15T10:30:00.000Z' }
+        reason: { type: string, example: Chest pain when climbing stairs }
+        status: { $ref: '#/components/schemas/AppointmentStatus' }
+        patient:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: integer, example: 2 }
+            name: { type: string, example: Ravi Kumar }
+        doctor: { $ref: '#/components/schemas/Doctor' }
+        createdAt: { type: string, format: date-time, description: UTC., example: '2099-06-01T08:00:00.000Z' }
+
+    ReportUpload:
+      type: object
+      required: [title, file]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 150, example: Blood test June 2099 }
+        file: { type: string, format: binary, description: 'PDF, JPG/JPEG or PNG, 5 MB at most.' }
+    Report:
+      type: object
+      required: [id, title, fileName, mimeType, sizeBytes, createdAt]
+      properties:
+        id: { type: integer, example: 1 }
+        title: { type: string, example: Blood test June 2099 }
+        fileName: { type: string, description: Original name of the file., example: blood-test.pdf }
+        mimeType: { type: string, enum: [application/pdf, image/jpeg, image/png], example: application/pdf }
+        sizeBytes: { type: integer, example: 48213 }
+        createdAt: { type: string, format: date-time, description: UTC., example: '2099-06-01T08:00:00.000Z' }
+
+    NoteRequest:
+      type: object
+      required: [note]
+      properties:
+        note:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          example: Blood pressure 130/85. ECG normal. Follow up in 4 weeks.
+    Note:
+      type: object
+      required: [id, appointmentId, note, doctorName, createdAt]
+      properties:
+        id: { type: integer, example: 1 }
+        appointmentId: { type: integer, example: 1 }
+        note: { type: string, example: Blood pressure 130/85. ECG normal. Follow up in 4 weeks. }
+        doctorName: { type: string, example: Dr. Asha Rao }
+        createdAt: { type: string, format: date-time, description: UTC., example: '2099-06-15T11:00:00.000Z' }
