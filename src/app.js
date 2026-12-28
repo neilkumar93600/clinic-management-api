@@ -17,8 +17,13 @@ app.set('trust proxy', env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } }));
 
 app.get('/health', async (req, res) => {
-  await pool.query('SELECT 1');
-  res.json({ status: 'ok' });
+  try {
+    await pool.query('SELECT 1');
+    res.json({ status: 'ok' });
+  } catch (err) {
+    console.error('Health check failed:', err.code); // the message can contain the database user and host
+    res.status(503).json({ status: 'unavailable' });
+  }
 });
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(apiDocs));
 

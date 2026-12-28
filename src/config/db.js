@@ -20,7 +20,9 @@ export async function withTransaction(work) {
     await connection.commit();
     return result;
   } catch (err) {
-    await connection.rollback();
+    // A failed rollback must not hide the first error. The connection may still hold the open
+    // transaction, so close it: release() then does not put it back into the pool.
+    await connection.rollback().catch(() => connection.destroy());
     throw err;
   } finally {
     connection.release();

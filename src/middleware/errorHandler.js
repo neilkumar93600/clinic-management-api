@@ -24,7 +24,9 @@ export function errorHandler(err, req, res, next) {
   if (res.headersSent) return next(err);
 
   const known = toApiError(err);
-  if (!known) console.error(`${req.method} ${req.path} failed:`, err);
+  // ENOENT means the file of a saved report is missing. The client gets a 404, but someone has to look into it.
+  // Log only the stack: database errors also carry the full SQL, which contains patient data.
+  if (!known || err.code === 'ENOENT') console.error(`${req.method} ${req.path} failed:`, err.stack);
 
   const { status, message, details } = known ?? new ApiError(500, 'Internal server error');
   res.status(status).json({ error: { message, details } });

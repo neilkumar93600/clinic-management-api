@@ -9,7 +9,8 @@ try {
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().min(0).max(65535).default(4000),
+  // At least 1: an empty PORT= is read as 0, which would start on a random port
+  PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   DATABASE_URL: z.string().startsWith('mysql://'),
   JWT_SECRET: z.string().min(32, 'must be at least 32 characters'),
   JWT_EXPIRES_IN: z.string().regex(/^\d+[smhd]$/, 'use a value like 30m, 12h or 1d').default('1d'),
