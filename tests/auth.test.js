@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { api, createUser, origin, PASSWORD } from './helpers.js';
+import { api, createUser, origin, PASSWORD, pool } from './helpers.js';
 
 const uniqueEmail = () => `${crypto.randomUUID()}@example.com`;
 
@@ -54,6 +54,30 @@ test('an invalid email and a short password are both listed in the error details
   assert.equal(response.status, 400);
   const fields = response.body.error.details.map((detail) => detail.field);
   assert.deepEqual(fields.sort(), ['email', 'password']);
+});
+
+test('rejects a name with a line break or another control character', async () => {
+  for (const name of ['Asha\n\nYour account is locked', 'Asha\r\nRao', 'Asha\u2028Rao', 'Asha\0Rao']) {
+    const response = await api('POST', '/auth/register', {
+      body: { name, email: uniqueEmail(), password: PASSWORD, role: 'PATIENT' },
+    });
+
+    assert.equal(response.status, 400, JSON.stringify(name));
+    assert.deepEqual(response.body.error.details, [
+      { field: 'name', message: 'Must not contain line breaks or other control characters' },
+    ]);
+  }
+});
+
+test('accepts names in any language, with apostrophes and hyphens', async () => {
+  for (const name of ["Siobhán O'Connor-Smith", '王小明', 'علی\u200cرضا', 'प्रिया शर्मा']) {
+    const response = await api('POST', '/auth/register', {
+      body: { name, email: uniqueEmail(), password: PASSWORD, role: 'PATIENT' },
+    });
+
+    assert.equal(response.status, 201, name);
+    assert.equal(response.body.data.name, name);
+  }
 });
 
 test('rejects an email that is already registered', async () => {
@@ -168,4 +192,18 @@ test('an unknown route gets a 404', async () => {
   const { token } = await createUser('PATIENT');
   const response = await api('GET', '/no-such-route', { token });
   assert.equal(response.status, 404);
+});
+
+// --- Health check ---
+
+test('the health check answers 503 when the database is down', async (t) => {
+  assert.equal((await fetch(`${origin}/health`)).status, 200);
+
+  t.mock.method(console, 'error', () => {}); // the failure is logged, keep it out of the test output
+  t.mock.method(pool, 'query', async () => {
+    throw Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' });
+  });
+  const response = await fetch(`${origin}/health`);
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { status: 'unavailable' });
 });
