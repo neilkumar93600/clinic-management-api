@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { api, createAppointment, createUser, nextWeek, sendMail } from './helpers.js';
 
-const patient = await createUser('PATIENT');
+const patient = await createUser('PATIENT'); // may request 30 appointments in this file, see writeLimiter
 const doctor = await createUser('DOCTOR');
 const otherDoctor = await createUser('DOCTOR');
 
@@ -61,6 +61,45 @@ for (const [name, invalid] of Object.entries(invalidFields)) {
     assert.equal(response.status, 400);
   });
 }
+
+test('a wrong date format is explained with both allowed formats', async () => {
+  const response = await api('POST', '/appointments', {
+    token: (await createUser('PATIENT')).token,
+    body: { doctorId: doctor.id, date: '2099-01-15T10:30:00', reason: 'Chest pain' },
+  });
+
+  assert.deepEqual(response.body.error.details, [
+    { field: 'date', message: 'Use a date (2099-01-15) or a date and time with a time zone (2099-01-15T10:30:00Z)' },
+  ]);
+});
+
+const savedDates = {
+  'a date alone is saved as 00:00 UTC': ['2099-01-15', '2099-01-15T00:00:00.000Z'],
+  'fractions of a second are dropped, not rounded up': ['2099-01-15T10:30:00.600Z', '2099-01-15T10:30:00.000Z'],
+};
+
+for (const [name, [sent, saved]] of Object.entries(savedDates)) {
+  test(name, async () => {
+    const response = await api('POST', '/appointments', {
+      token: (await createUser('PATIENT')).token,
+      body: { doctorId: doctor.id, date: sent, reason: 'Chest pain' },
+    });
+
+    assert.equal(response.status, 201);
+    assert.equal(response.body.data.date, saved);
+  });
+}
+
+test('a patient can send 30 requests per 15 minutes, other patients are not affected', async () => {
+  const [busyPatient, newPatient] = [await createUser('PATIENT'), await createUser('PATIENT')];
+  // An empty body is refused with 400 but still counts, so the test creates no appointments.
+  const request = async (user) => (await api('POST', '/appointments', { token: user.token, body: {} })).status;
+
+  for (let count = 1; count <= 30; count++) assert.equal(await request(busyPatient), 400);
+
+  assert.equal(await request(busyPatient), 429);
+  assert.equal(await request(newPatient), 400);
+});
 
 // ---------- Listing ----------
 
@@ -177,9 +216,10 @@ test('an appointment with a note can be completed', async () => {
 });
 
 test('accepting and rejecting at the same moment: only one succeeds', async () => {
+  const newPatient = await createUser('PATIENT');
   // Several rounds, because the first one is slowed down by opening a second database connection.
   for (let round = 1; round <= 5; round++) {
-    const { id } = await createAppointment(patient, doctor);
+    const { id } = await createAppointment(newPatient, doctor);
 
     const responses = await Promise.all([setStatus(doctor, id, 'ACCEPTED'), setStatus(doctor, id, 'REJECTED')]);
 

@@ -59,6 +59,10 @@ export async function list(user, { status, page, limit }) {
 }
 
 export async function updateStatus(doctorId, id, status) {
+  // Read first: once the status is saved, no other query can fail and stop the email.
+  const appointment = await findAppointment(id);
+  if (appointment?.doctorId !== doctorId) throw new ApiError(404, 'Appointment not found');
+
   // Every rule is inside the UPDATE, so two requests at the same moment cannot both succeed.
   const noteRule =
     status === 'COMPLETED' ? 'AND EXISTS (SELECT 1 FROM doctor_notes n WHERE n.appointment_id = appointments.id)' : '';
@@ -67,18 +71,18 @@ export async function updateStatus(doctorId, id, status) {
     [status, id, doctorId, REQUIRED_STATUS[status]],
   );
 
-  const appointment = await findAppointment(id);
-  if (appointment?.doctorId !== doctorId) throw new ApiError(404, 'Appointment not found');
   if (!result.affectedRows) {
+    // Read again, because another request may have changed the status since the first read.
+    const current = await findAppointment(id);
     throw new ApiError(
       409,
-      appointment.status === REQUIRED_STATUS[status]
+      current.status === REQUIRED_STATUS[status]
         ? 'Add a doctor note before completing the appointment'
-        : `Cannot change a ${appointment.status} appointment to ${status}`,
+        : `Cannot change the status from ${current.status} to ${status}`,
     );
   }
 
   if (status === 'ACCEPTED') notifyPatientOfAcceptance(appointment);
   if (status === 'REJECTED') notifyPatientOfRejection(appointment);
-  return toResponse(appointment);
+  return toResponse({ ...appointment, status });
 }

@@ -5,13 +5,14 @@ export const transport = nodemailer.createTransport(env.SMTP_URL);
 
 /**
  * Sends in the background and never throws, so an email problem cannot undo or slow down the request.
- * ponytail: one attempt, no retry. Use a job queue if delivery must be guaranteed.
+ * Note: one attempt, no retry. Use a job queue if delivery must be guaranteed.
  */
 async function send(to, subject, text) {
   try {
     await transport.sendMail({ from: env.MAIL_FROM, to, subject, text });
   } catch (err) {
-    console.error(`Email "${subject}" was not sent:`, err.message);
+    // Not err.message: it can contain the recipient's address, and it is empty when the mail server is down.
+    console.error(`Email "${subject}" was not sent:`, { code: err.code, responseCode: err.responseCode });
   }
 }
 
